@@ -24,8 +24,9 @@ const upload = multer({ storage: storage });
 
 /* GET: Obtener todo el armario */
 router.get('/', (req, res) => {
+  // SE AGREGÓ p.es_wishlist a la consulta
   const query = `
-    SELECT p.id, p.nombre_descriptivo, p.imagen_url, p.color_principal, c.nombre AS categoria, p.categoria_id
+    SELECT p.id, p.nombre_descriptivo, p.imagen_url, p.color_principal, p.es_wishlist, c.nombre AS categoria, p.categoria_id
     FROM prendas p
            JOIN categorias c ON p.categoria_id = c.id
   `;
@@ -38,15 +39,31 @@ router.get('/', (req, res) => {
 /* POST: Guardar prenda */
 router.post('/prendas', upload.single('imagen'), (req, res) => {
   const { categoria_id, nombre_descriptivo, color_principal } = req.body;
+  // Si no se especifica, por defecto entra a evaluación (es_wishlist = 1)
+  const es_wishlist = req.body.es_wishlist !== undefined ? req.body.es_wishlist : 1;
   const imagen_url = req.file ? `http://localhost:3000/uploads/${req.file.filename}` : '';
-  const query = 'INSERT INTO prendas (categoria_id, nombre_descriptivo, imagen_url, color_principal) VALUES (?, ?, ?, ?)';
-  db.query(query, [categoria_id, nombre_descriptivo, imagen_url, color_principal], (err, result) => {
+
+  const query = 'INSERT INTO prendas (categoria_id, nombre_descriptivo, imagen_url, color_principal, es_wishlist) VALUES (?, ?, ?, ?, ?)';
+  db.query(query, [categoria_id, nombre_descriptivo, imagen_url, color_principal, es_wishlist], (err, result) => {
     if (err) return res.status(500).json({ error: 'Error al guardar la prenda' });
     res.json({ message: 'Prenda guardada con éxito', id: result.insertId });
   });
 });
 
-/* DELETE: Borrar prenda */
+/* =======================================================
+   NUEVA RUTA: Comprar / Mover a Armario Permanente
+   ======================================================= */
+router.put('/prendas/:id/comprar', (req, res) => {
+  const idPrenda = req.params.id;
+  // Actualizamos es_wishlist a 0 (Falso) para que pase al armario físico
+  const query = 'UPDATE prendas SET es_wishlist = 0 WHERE id = ?';
+  db.query(query, [idPrenda], (err, result) => {
+    if (err) return res.status(500).json({ error: 'Error al actualizar el estado' });
+    res.json({ message: 'Prenda movida al armario permanente' });
+  });
+});
+
+/* DELETE: Borrar prenda (Sirve también para Descartar) */
 router.delete('/prendas/:id', (req, res) => {
   const idPrenda = req.params.id;
   const query = 'DELETE FROM prendas WHERE id = ?';
@@ -106,17 +123,16 @@ router.post('/generar-outfit', async (req, res) => {
     const modelBitmap = fs.readFileSync(rutaModelo);
     const modelExt = path.extname(rutaModelo).replace('.', '');
 
-    // Esta variable irá "mutando" conforme pasemos por la cadena de montaje
     let current_human_img = `data:image/${modelExt};base64,${modelBitmap.toString('base64')}`;
 
     console.log("🧠 Iniciando Pipeline de Outfit...");
 
-    // CASO 1: Es un Vestido (Top y Bottom son la misma URL)
+    // CASO 1: Es un Vestido
     if (top_url && top_url === bottom_url) {
       console.log("👗 Procesando Vestido...");
       const output = await replicate.run(
           "cuuupid/idm-vton:906425dbca90663ff5427624839572cc56ea7d380343d13e2a4c4b09d3f0c30f",
-          { input: { crop: true, seed: 42, steps: 30, category: "dresses", garment_des: top_des, garm_img: garm_img_top, human_img: current_human_img } }
+          { input: { crop: false, seed: 42, steps: 30, category: "dresses", garment_des: top_des, garm_img: garm_img_top, human_img: current_human_img } }
       );
       current_human_img = Array.isArray(output) ? String(output[0]) : String(output);
       return res.json({ imagen_generada: current_human_img });
@@ -127,9 +143,8 @@ router.post('/generar-outfit', async (req, res) => {
       console.log("👕 Procesando Prenda Superior... (Aprox 15s)");
       const outputTop = await replicate.run(
           "cuuupid/idm-vton:906425dbca90663ff5427624839572cc56ea7d380343d13e2a4c4b09d3f0c30f",
-          { input: { crop: true, seed: 42, steps: 30, category: "upper_body", garment_des: top_des, garm_img: garm_img_top, human_img: current_human_img } }
+          { input: { crop: false, seed: 42, steps: 30, category: "upper_body", garment_des: top_des, garm_img: garm_img_top, human_img: current_human_img } }
       );
-      // Guardamos el resultado con la blusa puesta para el siguiente paso
       current_human_img = Array.isArray(outputTop) ? String(outputTop[0]) : String(outputTop);
     }
 
@@ -138,8 +153,7 @@ router.post('/generar-outfit', async (req, res) => {
       console.log("👖 Procesando Prenda Inferior... (Aprox 15s)");
       const outputBottom = await replicate.run(
           "cuuupid/idm-vton:906425dbca90663ff5427624839572cc56ea7d380343d13e2a4c4b09d3f0c30f",
-          // AQUI ESTÁ LA MAGIA: Le mandamos a human_img la foto que ya tiene la blusa puesta
-          { input: { crop: true, seed: 42, steps: 30, category: "lower_body", garment_des: bottom_des, garm_img: garm_img_bottom, human_img: current_human_img } }
+          { input: { crop: false, seed: 42, steps: 30, category: "lower_body", garment_des: bottom_des, garm_img: garm_img_bottom, human_img: current_human_img } }
       );
       current_human_img = Array.isArray(outputBottom) ? String(outputBottom[0]) : String(outputBottom);
     }
